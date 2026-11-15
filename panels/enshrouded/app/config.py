@@ -1,12 +1,13 @@
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+import math
 import os
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-PANEL_VERSION = "1.0.12"
+PANEL_VERSION = "1.0.13"
 STEAM_APP_ID = "2278520"
 DEFAULT_RUNTIME_IMAGE = "ghcr.io/kortechtim/enshrouded-runtime:wine-v1"
 UPSTREAM_RUNTIME_IMAGE = (
@@ -221,6 +222,19 @@ class ServerConfig(BaseModel):
                 if value not in GAME_SETTING_OPTIONS[key]:
                     raise ValueError(f"{key} 값이 지원 범위를 벗어났습니다.")
             elif key in GAME_SETTING_RANGES:
+                if isinstance(value, str):
+                    try:
+                        numeric_value = float(value.strip())
+                    except ValueError:
+                        raise ValueError(f"{key} 값은 숫자여야 합니다.") from None
+                    if not math.isfinite(numeric_value):
+                        raise ValueError(f"{key} 값은 숫자여야 합니다.")
+                    value = (
+                        int(numeric_value)
+                        if isinstance(default, int) and numeric_value.is_integer()
+                        else numeric_value
+                    )
+                    normalized[key] = value
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
                     raise ValueError(f"{key} 값은 숫자여야 합니다.")
                 minimum, maximum = GAME_SETTING_RANGES[key]

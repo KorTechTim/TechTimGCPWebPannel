@@ -321,7 +321,8 @@ function collectGameSettings() {
   GAME_SETTING_GROUPS.flatMap((group) => group.fields).forEach((field) => {
     const input = $(`[data-game-setting="${field.key}"]`);
     if (!input) return;
-    let value = field.type === 'boolean' ? input.checked : field.type === 'number' ? Number(input.value) : input.value;
+    const numericSelect = field.type === 'select' && field.options?.every((option) => typeof option === 'number');
+    let value = field.type === 'boolean' ? input.checked : field.type === 'number' || numericSelect ? Number(input.value) : input.value;
     if (field.unit === 'minutes') value = Math.round(value * 60000000000);
     settings[field.key] = value;
   });
@@ -514,7 +515,7 @@ function renderUpdate(data) {
   const updateBubble = $('#panel-update-bubble');
   if (updateBubble) updateBubble.hidden = availability !== true || active || completed;
   const availabilityLabel = availability === true ? '새 업데이트 사용 가능' : availability === false ? '최신 버전 사용 중' : data.checked === false ? '업데이트 확인 필요' : '업데이트 상태 확인 중';
-  $('#update-status').textContent = data.current_version || data.version || statusCache?.panel_version || '1.0.12';
+  $('#update-status').textContent = data.current_version || data.version || statusCache?.panel_version || '1.0.13';
   $('#update-state').textContent = active || failed || completed ? (labels[state] || state) : availabilityLabel;
   $('#update-progress-label').textContent = active || failed || completed ? (labels[state] || '업데이트 상태') : availabilityLabel;
   $('#update-progress-percent').textContent = `${Math.round(updateRenderedProgress)}%`;

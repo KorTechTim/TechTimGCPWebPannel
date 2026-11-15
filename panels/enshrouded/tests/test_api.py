@@ -147,6 +147,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn('file-entry-name', app_js)
         self.assertIn('GAME_SETTING_GROUPS', app_js)
         self.assertIn('collectGameSettings', app_js)
+        self.assertIn("typeof option === 'number'", app_js)
         self.assertIn('data-game-setting-range', app_js)
         self.assertIn('game-setting-group-icon', app_js)
         self.assertIn('PRESET_GAME_SETTINGS', app_js)

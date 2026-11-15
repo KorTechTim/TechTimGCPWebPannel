@@ -6,7 +6,7 @@ from app.config import PANEL_VERSION, ServerConfig, ServerRole
 class ConfigTests(unittest.TestCase):
     def test_initial_version_and_defaults(self):
         config = ServerConfig()
-        self.assertEqual(PANEL_VERSION, "1.0.12")
+        self.assertEqual(PANEL_VERSION, "1.0.13")
         self.assertEqual(config.backup_retention_count, 10)
         self.assertEqual(config.backup_retention_days, 15)
         self.assertEqual(config.slot_count, 16)
@@ -32,6 +32,19 @@ class ConfigTests(unittest.TestCase):
             ServerConfig(game_settings={"enemyDamageFactor": 5.1})
         with self.assertRaises(ValueError):
             ServerConfig(game_settings={"weatherFrequency": "Constant"})
+
+    def test_numeric_game_setting_strings_are_normalized(self):
+        config = ServerConfig(game_settings={
+            "playerBodyHeatFactor": "1.5",
+            "fromHungerToStarving": "600000000000",
+        })
+        self.assertEqual(config.game_settings["playerBodyHeatFactor"], 1.5)
+        self.assertEqual(config.game_settings["fromHungerToStarving"], 600_000_000_000)
+        self.assertIsInstance(config.game_settings["playerBodyHeatFactor"], float)
+        self.assertIsInstance(config.game_settings["fromHungerToStarving"], int)
+
+        with self.assertRaisesRegex(ValueError, "playerBodyHeatFactor 값은 숫자여야 합니다"):
+            ServerConfig(game_settings={"playerBodyHeatFactor": "not-a-number"})
 
     def test_roles_require_unique_names_passwords_and_valid_reserved_slots(self):
         with self.assertRaises(ValueError):
