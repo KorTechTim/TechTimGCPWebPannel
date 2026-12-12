@@ -85,6 +85,29 @@ class ApiTests(unittest.TestCase):
         self.assertIn("WorkshopItems=2222222222;1111111111", ini)
         self.assertIn("Mods=HighPriorityMod;LowPriorityMod", ini)
 
+    def test_manual_ini_is_visible_and_partial_saves_preserve_other_edits(self):
+        ini = self.root / "Zomboid/Server/servertest.ini"
+        ini.write_text("WorkshopItems=222222\nMods=\\PackCore;\\PackExtra\nMap=Town;Muldraugh, KY\n"
+                       "PublicName=Manual\nPassword=manual-secret\nCustomOption=A=B\n")
+        mods = self.client.get("/api/workshop").json()
+        self.assertEqual(mods["mod_ids"], ["\\PackCore", "\\PackExtra"])
+        self.assertEqual(mods["workshop_items"], ["222222"])
+        self.assertEqual(mods["workshop_mod_pairs"], [])
+        self.assertEqual(self.client.get("/api/config").json()["password"], "********")
+        result = self.client.post("/api/config", json={"server_name": "Edited"})
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("Mods=\\PackCore;\\PackExtra", ini.read_text())
+        result = self.client.post("/api/config", json={"map_order": ["NewTown", "Muldraugh, KY"],
+                                                      "_expected": {"map_order": mods["map_order"]}})
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("PublicName=Edited", ini.read_text())
+        self.assertIn("Password=manual-secret", ini.read_text())
+        self.assertIn("CustomOption=A=B", ini.read_text())
+        result = self.client.post("/api/config", json={"map_order": ["Stale"],
+                                                      "_expected": {"map_order": mods["map_order"]}})
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("Map=NewTown;Muldraugh, KY", ini.read_text())
+
     def test_backup_schedule_round_trip(self):
         saved = self.client.post("/api/backups/settings", json={
             "enabled": True,

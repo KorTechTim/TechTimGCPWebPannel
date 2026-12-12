@@ -7,7 +7,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
 
-PANEL_VERSION = "1.0.8"
+PANEL_VERSION = "1.0.9"
 STEAM_APP_ID = "380870"
 WORKSHOP_APP_ID = "108600"
 DEFAULT_RUNTIME_IMAGE = "ghcr.io/kortechtim/zomboid-runtime:steamcmd-nonroot-v1"
@@ -398,23 +398,27 @@ class DiscordConfig(BaseModel):
         return value
 
 
+INI_FIELDS = {
+    "Public": "public", "PublicName": "server_name", "PublicDescription": "description",
+    "Password": "password", "MaxPlayers": "max_players", "DefaultPort": "default_port",
+    "UDPPort": "udp_port", "RCONPort": "rcon_port", "RCONPassword": "rcon_password",
+    "Open": "open", "AutoCreateUserInWhiteList": "auto_whitelist", "PVP": "pvp",
+    "PauseEmpty": "pause_empty", "SteamVAC": "steam_vac", "DisplayUserName": "display_username",
+    "AnnounceDeath": "announce_death", "ServerWelcomeMessage": "welcome_message",
+    "WorkshopItems": "workshop_items", "Mods": "mod_ids", "Map": "map_order",
+}
+
+
 def ini_values(config: ServerConfig) -> dict[str, str]:
-    return {
-        "Public": str(config.public).lower(), "PublicName": config.server_name,
-        "PublicDescription": config.description, "Password": config.password,
-        "MaxPlayers": str(config.max_players), "DefaultPort": str(config.default_port),
-        "UDPPort": str(config.udp_port), "RCONPort": str(config.rcon_port),
-        "RCONPassword": config.rcon_password, "Open": str(config.open).lower(),
-        "AutoCreateUserInWhiteList": str(config.auto_whitelist).lower(),
-        "PVP": str(config.pvp).lower(), "PauseEmpty": str(config.pause_empty).lower(),
-        "SteamVAC": str(config.steam_vac).lower(),
-        "DisplayUserName": str(config.display_username).lower(),
-        "AnnounceDeath": str(config.announce_death).lower(),
-        "ServerWelcomeMessage": config.welcome_message,
-        "WorkshopItems": ";".join(config.workshop_items),
-        "Mods": ";".join(config.mod_ids),
-        "Map": ";".join(config.map_order or ["Muldraugh, KY"]),
-    }
+    result = {}
+    for key, field in INI_FIELDS.items():
+        value = getattr(config, field)
+        if isinstance(value, list):
+            value = ";".join(value or (["Muldraugh, KY"] if key == "Map" else []))
+        elif isinstance(value, bool):
+            value = str(value).lower()
+        result[key] = str(value)
+    return result
 
 
 def sandbox_values(config: SandboxConfig) -> dict[str, str]:

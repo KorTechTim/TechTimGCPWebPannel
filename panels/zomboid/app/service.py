@@ -15,7 +15,7 @@ import zipfile
 import docker
 from docker.errors import APIError, DockerException, NotFound
 
-from .config import (BUILD_42_SERVER_INI_DEFAULTS, PANEL_VERSION, SERVER_PROFILE,
+from .config import (BUILD_42_SERVER_INI_DEFAULTS, INI_FIELDS, PANEL_VERSION, SERVER_PROFILE,
                      STEAM_APP_ID, BackupSchedule, DiscordConfig, SandboxConfig,
                      ServerConfig, RestartSchedule, Settings, ini_values,
                      migrate_sandbox_payload, sandbox_values)
@@ -286,8 +286,43 @@ class PanelService:
         self._log("control", f"[관리 터미널] {verb} 명령 전송")
         return {"status": "ok", "message": "관리 명령을 서버에 전송했습니다.", "command": command}
 
-    def config(self):
+    def _stored_config(self):
         return ServerConfig.model_validate(read_json(self.config_path, {}))
+
+    @property
+    def ini_path(self):
+        return self.server_config_dir / f"{SERVER_PROFILE}.ini"
+
+    def config(self):
+        stored = self._stored_config()
+        if not self.ini_path.exists():
+            return stored
+        updates = {"workshop_items": [], "mod_ids": [], "map_order": ["Muldraugh, KY"]}
+        for line in self.ini_path.read_text(encoding="utf-8-sig").splitlines():
+            key, sep, raw = line.partition("=")
+            field = INI_FIELDS.get(key.strip())
+            if not sep or not field:
+                continue
+            old = getattr(stored, field)
+            if isinstance(old, list):
+                value = [v.strip() for v in raw.split(";") if v.strip()]
+            elif isinstance(old, bool):
+                if raw.strip().lower() not in {"true", "false"}:
+                    continue
+                value = raw.strip().lower() == "true"
+            elif isinstance(old, int):
+                try:
+                    value = int(raw.strip())
+                except ValueError:
+                    continue
+            else:
+                value = raw
+            updates[field] = value
+        # The INI has two independent lists, not a workshop-to-mod mapping.
+        if any(updates.get(k, getattr(stored, k)) != getattr(stored, k)
+               for k in ("workshop_items", "mod_ids")):
+            updates["workshop_mod_pairs"] = []
+        return stored.model_copy(update=updates)
 
     def sandbox_config(self):
         return SandboxConfig.model_validate(migrate_sandbox_payload(read_json(self.sandbox_path, {})))
@@ -333,20 +368,36 @@ class PanelService:
             data[key] = "" if not data[key] else "********"
         return data
 
-    @staticmethod
-    def _merge_secret(existing, payload, key):
-        if payload.get(key) in {None, "", "********"}:
-            payload[key] = getattr(existing, key)
-
     def save_config(self, payload):
         self.require_stopped()
-        existing = self.config()
-        payload = {**existing.model_dump(), **dict(payload)}
+        changes = dict(payload)
+        expected = changes.pop("_expected", {})
+        current = self.config()
+        live = current.model_dump()
+        if not isinstance(expected, dict) or any(live.get(k) != v for k, v in expected.items()):
+            raise BusyError("설정 파일이 변경됐습니다. 화면을 다시 열어 확인한 뒤 저장해주세요.")
         for key in ("password", "admin_password", "rcon_password"):
-            self._merge_secret(existing, payload, key)
-        config = ServerConfig.model_validate(payload)
+            if changes.get(key) in (None, "", "********"):
+                changes.pop(key, None)
+        if not changes:
+            return self.public_config()
+        stored = self._stored_config().model_dump()
+        mod_fields = {"workshop_items", "mod_ids"}
+        if mod_fields.intersection(changes):
+            stored.update({key: live[key] for key in mod_fields})
+            stored["workshop_mod_pairs"] = []
+        ports = {"default_port", "udp_port", "rcon_port"}
+        if ports.intersection(changes):
+            stored.update({key: live[key] for key in ports})
+        config = ServerConfig.model_validate({**stored, **changes})
+        touched = set(changes)
+        if changes.get("workshop_mod_pairs"):
+            touched.update(mod_fields)
+        values = ini_values(config)
+        edits = {key: values[key] for key, field in INI_FIELDS.items() if field in touched}
+        if edits:
+            self._merge_key_value_file(self.ini_path, edits)
         write_json(self.config_path, config.model_dump())
-        self.render_game_files()
         return self.public_config()
 
     def save_sandbox(self, payload):
@@ -364,7 +415,7 @@ class PanelService:
     def save_backup_schedule(self, payload):
         schedule = BackupSchedule.model_validate(payload)
         write_json(self.backup_schedule_path, schedule.model_dump())
-        config = self.config().model_copy(update={
+        config = self._stored_config().model_copy(update={
             "backup_retention_count": schedule.retention_count,
             "backup_retention_days": schedule.retention_days,
         })
@@ -415,11 +466,11 @@ class PanelService:
     def render_game_files(self):
         self.server_config_dir.mkdir(parents=True, exist_ok=True)
         ini = self.server_config_dir / f"{SERVER_PROFILE}.ini"
-        original_ini = ini.read_text(encoding="utf-8", errors="replace") if ini.exists() else None
-        if self.config().branch == "public":
-            self._merge_key_value_file(ini, BUILD_42_SERVER_INI_DEFAULTS, overwrite=False)
-        values = ini_values(self.config())
-        self._merge_key_value_file(ini, values)
+        original_ini = ini.read_text(encoding="utf-8") if ini.exists() else None
+        config = self._stored_config()
+        defaults = BUILD_42_SERVER_INI_DEFAULTS if config.branch == "public" else {}
+        seed = config if original_ini is None else ServerConfig()
+        self._merge_key_value_file(ini, {**defaults, **ini_values(seed)}, overwrite=False)
         if self._add_korean_server_ini_comments(ini) and original_ini is not None:
             backup = ini.with_name(f"{ini.name}.pre-korean-comments.bak")
             if not backup.exists():
@@ -506,7 +557,9 @@ class PanelService:
         return content[:closing] + table_text + content[closing:]
 
     def _merge_key_value_file(self, path, values, overwrite=True):
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
+        original = path.read_text(encoding="utf-8") if path.exists() else ""
+        bom = "\ufeff" if original.startswith("\ufeff") else ""
+        lines = original.removeprefix(bom).splitlines()
         pending = dict(values)
         output = []
         for line in lines:
@@ -514,13 +567,16 @@ class PanelService:
                 output.append(line)
                 continue
             key = line.split("=", 1)[0].strip()
-            if key in pending:
-                value = pending.pop(key)
+            if key in values:
+                pending.pop(key, None)
+                value = values[key]
                 output.append(f"{key}={value}" if overwrite else line)
             else:
                 output.append(line)
         output.extend(f"{key}={value}" for key, value in pending.items())
-        self._atomic_text(path, "\n".join(output).rstrip() + "\n")
+        content = bom + "\n".join(output) + "\n"
+        if content != original:
+            self._atomic_text(path, content)
 
     def _add_korean_server_ini_comments(self, path):
         marker = "# [한국어] "

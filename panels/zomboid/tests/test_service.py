@@ -149,7 +149,7 @@ class ServiceTests(unittest.TestCase):
         self.service.render_game_files()
 
         content = ini.read_text(encoding="utf-8")
-        self.assertIn("PublicName=TechTim Project Zomboid", content)
+        self.assertIn("PublicName=My Existing Server", content)
         self.assertIn("BackupsCount=27", content)
         self.assertIn("CustomModOption=keep-me", content)
         self.assertIn("AntiCheatSpeed=2", content)
@@ -178,7 +178,7 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("# Custom operator note", second)
         self.assertIn("# Players can hurt and kill other players", second)
         self.assertEqual(second.count("# [한국어] 플레이어 간 공격과 처치를 허용합니다."), 1)
-        self.assertIn("PVP=true", second)
+        self.assertIn("PVP=false", second)
         self.assertIn("BackupsCount=27", second)
         self.assertIn("CustomModOption=keep-me", second)
 
@@ -491,8 +491,15 @@ class ServiceTests(unittest.TestCase):
         config["admin_password"] = "test-password"
         service.save_config(config)
 
+        ini = service.ini_path
+        ini.write_text("Mods=ManualOne;ManualTwo\nWorkshopItems=123456\nMap=SpecialTown\n"
+                       "PublicName=External\nOutsidePanel=preserved\n", encoding="utf-8-sig")
+        service = PanelService(settings, lambda: StartClient(containers))
         service.start()
 
+        for line in ("Mods=ManualOne;ManualTwo", "WorkshopItems=123456", "Map=SpecialTown",
+                     "PublicName=External", "OutsidePanel=preserved"):
+            self.assertEqual(ini.read_text(encoding="utf-8-sig").splitlines().count(line), 1)
         self.assertEqual(len(containers.run_calls), 1)
         _image, options = containers.run_calls[0]
         self.assertNotIn("stop_timeout", options)

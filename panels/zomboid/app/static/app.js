@@ -4,6 +4,7 @@ const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 let statusCache = null;
 let configCache = null;
+let workshopBaseline = null;
 let sandboxSchemaCache = null;
 let discordWebhookConfigured = false;
 let activeSandboxCategory = 'all';
@@ -489,9 +490,7 @@ $('#admin-password-form').addEventListener('submit', async event => {
   submit.textContent = '저장 중';
   status.hidden = true;
   try {
-    const config = await api('/api/config');
-    config.admin_password = password;
-    configCache = await api('/api/config', json('POST', config));
+    await api('/api/config', json('POST', {admin_password: password}));
     closeDialog($('#admin-password-dialog'), 'saved');
     form.reset();
     runServerAction('start');
@@ -544,8 +543,9 @@ function formData(form) {
 
 async function loadConfig() { configCache = await api('/api/config'); fillForm($('#settings-form'), configCache); }
 $('#save-settings').addEventListener('click', () => perform(async () => {
-  const payload = formData($('#settings-form'));
-  payload.workshop_items = configCache?.workshop_items || []; payload.mod_ids = configCache?.mod_ids || []; payload.workshop_mod_pairs = configCache?.workshop_mod_pairs || []; payload.map_order = configCache?.map_order || ['Muldraugh, KY'];
+  if (!configCache) throw new Error('설정을 먼저 불러와 주세요.');
+  const payload = Object.fromEntries(Object.entries(formData($('#settings-form'))).filter(([k,v]) => v !== configCache[k]));
+  payload._expected = Object.fromEntries(Object.keys(payload).filter(k => !k.includes('password')).map(k => [k, configCache[k]]));
   configCache = await api('/api/config', json('POST', payload)); fillForm($('#settings-form'), configCache);
 }, '기본 서버 설정을 저장했습니다.'));
 
@@ -640,7 +640,8 @@ $('#reset-sandbox').addEventListener('click', () => {
 $('#save-sandbox').addEventListener('click', () => perform(() => api('/api/sandbox', json('POST', formData($('#sandbox-form')))), '샌드박스 배율을 저장했습니다.'));
 
 async function loadMods() {
-  const [workshop, config] = await Promise.all([api('/api/workshop'), api('/api/config')]); configCache = config;
+  const workshop = await api('/api/workshop');
+  workshopBaseline = workshop;
   workshopInstalledPaths = workshop.installed_paths || {};
   modSettingsPaths = {sandbox: workshop.sandbox_settings_path || '', directory: workshop.settings_directory || ''};
   renderModPairs(workshop.workshop_items, workshop.mod_ids, workshop.workshop_mod_pairs); $('#map-order').value = workshop.map_order.join('\n');
@@ -710,14 +711,13 @@ function renderModPairs(workshopItems = [], modIds = [], storedPairs = []) {
 }
 function collectModPairs() {
   const pairs = $$('.mod-pair-row').map(row => ({workshop: row.querySelector('.mod-pair-workshop').value.trim(), mod: row.querySelector('.mod-pair-id').value.trim()}));
-  const incomplete = pairs.find(pair => Boolean(pair.workshop) !== Boolean(pair.mod));
-  if (incomplete) throw new Error('각 행의 Workshop ID와 내부 Mod ID를 모두 입력해주세요.');
-  const completed = pairs.filter(pair => pair.workshop && pair.mod);
-  if (completed.some(pair => !/^\d{5,20}$/.test(pair.workshop))) throw new Error('Workshop ID는 5~20자리 숫자로 입력해주세요.');
+  const completed = pairs.filter(pair => pair.workshop || pair.mod);
+  if (completed.some(pair => pair.workshop && !/^\d{5,20}$/.test(pair.workshop))) throw new Error('Workshop ID는 5~20자리 숫자로 입력해주세요.');
   const uniquePairs = completed.filter((pair, index) => completed.findIndex(candidate => candidate.workshop === pair.workshop && candidate.mod === pair.mod) === index);
-  const workshopItems = [...new Set(uniquePairs.map(pair => pair.workshop))]; const modIds = uniquePairs.map(pair => pair.mod);
+  const workshopItems = [...new Set(uniquePairs.map(pair => pair.workshop).filter(Boolean))]; const modIds = uniquePairs.map(pair => pair.mod).filter(Boolean);
   if (new Set(modIds).size !== modIds.length) throw new Error('중복된 내부 Mod ID가 있습니다.');
-  return {workshopItems, modIds, items: uniquePairs.map(pair => ({workshop_id: pair.workshop, mod_id: pair.mod}))};
+  const items = uniquePairs.every(p => p.workshop && p.mod) ? uniquePairs.map(p => ({workshop_id:p.workshop, mod_id:p.mod})) : [];
+  return {workshopItems, modIds, items};
 }
 $('#add-mod-pair').addEventListener('click', () => { $('#mod-pair-list').append(createModPairRow()); renumberModPairs(); setModsDirty(); });
 $('#map-order').addEventListener('input', () => setModsDirty());
@@ -760,9 +760,17 @@ $('#lookup-workshop').addEventListener('click', async event => {
   finally { button.disabled = false; button.textContent = label; }
 });
 $('#save-mods').addEventListener('click', () => perform(async () => {
-  const config = configCache || await api('/api/config');
-  const pairs = collectModPairs(); config.workshop_items = pairs.workshopItems; config.mod_ids = pairs.modIds; config.workshop_mod_pairs = pairs.items; config.map_order = lines($('#map-order').value);
-  configCache = await api('/api/config', json('POST', config)); await loadMods();
+  if (!workshopBaseline) throw new Error('모드 목록을 먼저 불러와 주세요.');
+  const pairs = collectModPairs(), config = {}, expected = {};
+  const changed = (key, value) => JSON.stringify(workshopBaseline[key]) !== JSON.stringify(value);
+  if (changed('workshop_items', pairs.workshopItems) || changed('mod_ids', pairs.modIds) ||
+      (workshopBaseline.workshop_mod_pairs.length && changed('workshop_mod_pairs', pairs.items))) {
+    config.workshop_items = pairs.workshopItems; config.mod_ids = pairs.modIds; config.workshop_mod_pairs = pairs.items;
+  }
+  const maps = lines($('#map-order').value);
+  if (changed('map_order', maps)) config.map_order = maps;
+  for (const key of Object.keys(config)) expected[key] = workshopBaseline[key];
+  await api('/api/config', json('POST', {...config, _expected:expected})); await loadMods();
 }, '모드 구성을 저장했습니다. 다음 시작 때 적용됩니다.'));
 
 async function updatePlayer(username, field, value) {
